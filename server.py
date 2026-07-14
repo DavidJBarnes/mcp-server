@@ -104,6 +104,22 @@ def ollama_ps(host: str) -> list[dict]:
     return ollama_tools.ollama_ps(host, config)
 
 
+@mcp.tool()
+def ollama_service(host: str, action: str) -> dict:
+    """Start, stop, restart, or check the Ollama systemd service on a host.
+    action must be 'start', 'stop', 'restart', or 'status'. host is typically '2070.zero'.
+    start/stop/restart require passwordless sudo for systemctl on the host."""
+    return ollama_tools.ollama_service(host, action, pool, config)
+
+
+@mcp.tool()
+def ollama_unload(host: str, model: str | None = None) -> dict:
+    """Evict model(s) from VRAM without stopping the ollama service (keep_alive=0),
+    freeing GPU memory so a co-resident app (e.g. Stable Diffusion on 2070.zero) stops
+    OOMing. Unloads the named model, or all loaded models if none given. No sudo needed."""
+    return ollama_tools.ollama_unload(host, config, model)
+
+
 # --- Pipeline tools ---
 
 @mcp.tool()
