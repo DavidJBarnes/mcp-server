@@ -3,7 +3,101 @@
 import pytest
 import httpx
 
-from src.mcp_server.tools.ollama import ollama_generate, ollama_list_models, ollama_ps
+from src.mcp_server.ssh import SSHError
+from src.mcp_server.tools.ollama import (
+    ollama_generate,
+    ollama_list_models,
+    ollama_ps,
+    ollama_service,
+    ollama_unload,
+)
+
+
+class TestOllamaUnload:
+    """Tests for ollama_unload (keep_alive=0 VRAM eviction)."""
+
+    def test_named_model(self, sample_config, mocker):
+        post = mocker.patch(
+            "src.mcp_server.tools.ollama.httpx.post",
+            return_value=mocker.Mock(raise_for_status=lambda: None),
+        )
+        result = ollama_unload("2070.zero", sample_config, model="dolphin-mistral:latest")
+        assert result["unloaded"] == ["dolphin-mistral:latest"]
+        # keep_alive=0 is the eviction signal
+        assert post.call_args.kwargs["json"]["keep_alive"] == 0
+
+    def test_unload_all_loaded(self, sample_config, mocker):
+        mocker.patch(
+            "src.mcp_server.tools.ollama.httpx.get",
+            return_value=mocker.Mock(
+                json=lambda: {"models": [{"name": "a:7b"}, {"name": "b:7b"}]},
+                raise_for_status=lambda: None,
+            ),
+        )
+        post = mocker.patch(
+            "src.mcp_server.tools.ollama.httpx.post",
+            return_value=mocker.Mock(raise_for_status=lambda: None),
+        )
+        result = ollama_unload("2070.zero", sample_config)
+        assert result["unloaded"] == ["a:7b", "b:7b"]
+        assert post.call_count == 2
+
+    def test_unload_all_when_none_loaded(self, sample_config, mocker):
+        mocker.patch(
+            "src.mcp_server.tools.ollama.httpx.get",
+            return_value=mocker.Mock(
+                json=lambda: {"models": []},
+                raise_for_status=lambda: None,
+            ),
+        )
+        post = mocker.patch("src.mcp_server.tools.ollama.httpx.post")
+        result = ollama_unload("2070.zero", sample_config)
+        assert result["unloaded"] == []
+        post.assert_not_called()
+
+
+class TestOllamaService:
+    """Tests for ollama_service (SSH -> systemctl)."""
+
+    def test_start(self, mock_pool, mock_ssh, sample_config):
+        mock_ssh.run.side_effect = [
+            ("", "", 0),          # sudo -n systemctl start ollama
+            ("active", "", 0),    # systemctl is-active ollama
+        ]
+        result = ollama_service("2070.zero", "start", mock_pool, sample_config)
+        assert result["action"] == "start"
+        assert result["active"] is True
+        assert result["state"] == "active"
+
+    def test_status_no_sudo(self, mock_pool, mock_ssh, sample_config):
+        # status must not shell out to sudo — single is-active call.
+        mock_ssh.run.side_effect = [("inactive", "", 0)]
+        result = ollama_service("2070.zero", "status", mock_pool, sample_config)
+        assert result["active"] is False
+        assert result["state"] == "inactive"
+        assert mock_ssh.run.call_count == 1
+
+    def test_invalid_action(self, mock_pool, sample_config):
+        with pytest.raises(ValueError):
+            ollama_service("2070.zero", "bounce", mock_pool, sample_config)
+
+    def test_passwordless_sudo_missing(self, mock_pool, mock_ssh, sample_config):
+        mock_ssh.run.side_effect = [
+            ("", "sudo: a password is required", 1),
+        ]
+        with pytest.raises(SSHError, match="passwordless sudo"):
+            ollama_service("2070.zero", "restart", mock_pool, sample_config)
+
+    def test_generic_failure(self, mock_pool, mock_ssh, sample_config):
+        mock_ssh.run.side_effect = [
+            ("", "Failed to start ollama.service: Unit not found.", 1),
+        ]
+        with pytest.raises(SSHError, match="Failed to start ollama"):
+            ollama_service("2070.zero", "start", mock_pool, sample_config)
+
+    def test_unknown_host(self, mock_pool, sample_config):
+        with pytest.raises(ValueError, match="Unknown host"):
+            ollama_service("nope.zero", "status", mock_pool, sample_config)
 
 
 class TestOllamaListModels:
